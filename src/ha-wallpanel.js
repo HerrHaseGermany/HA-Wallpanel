@@ -3,6 +3,7 @@ export const VERSION = "__PACKAGE_VERSION__";
 const EVENT_NAME = "ha-wallpanel-screensaver-active-changed";
 const WS_TYPE_SUBSCRIBE = "ha_wallpanel/subscribe";
 const DOMAIN = "ha_wallpanel";
+const KIOSK_STORAGE_KEY = "ha-wallpanel-kiosk-enabled";
 const KIOSK_SCROLLBAR_STYLE_ATTRIBUTE = "data-ha-wallpanel-scrollbars";
 const SCREENSAVER_SCROLL_LOCK_STYLE_ATTRIBUTE =
   "data-ha-wallpanel-screensaver-scroll-lock";
@@ -438,7 +439,12 @@ export class ScreensaverController {
     this._helpersPromise = undefined;
     this._lovelaceResourcesPromise = undefined;
     this._lovelaceResourceLoads = new Map();
+    this._cardCache = new Map();
+    this._cardCachePromises = new Map();
+    this._cardMounts = new WeakMap();
     this._lastPointerMove = 0;
+    this._suppressNextClick = false;
+    this._clickSuppressionTimer = undefined;
     this._pageScrollLock = undefined;
     this._pageScrollStyle = undefined;
     this._brightnessOverlay = undefined;
@@ -645,6 +651,8 @@ export class ScreensaverController {
 
   _addActivityListeners() {
     window.addEventListener("pointerdown", this._onWindowActivity, true);
+    window.addEventListener("pointercancel", this._onWindowActivity, true);
+    window.addEventListener("click", this._onWindowActivity, true);
     window.addEventListener("pointermove", this._onWindowActivity, {
       capture: true,
       passive: true,
@@ -669,6 +677,8 @@ export class ScreensaverController {
 
   _removeActivityListeners() {
     window.removeEventListener("pointerdown", this._onWindowActivity, true);
+    window.removeEventListener("pointercancel", this._onWindowActivity, true);
+    window.removeEventListener("click", this._onWindowActivity, true);
     window.removeEventListener("pointermove", this._onWindowActivity, true);
     window.removeEventListener("keydown", this._onWindowActivity, true);
     window.removeEventListener("scroll", this._onWindowActivity, true);
@@ -686,11 +696,39 @@ export class ScreensaverController {
       // Programmatic scrolling behind the overlay must not dismiss it. Actual
       // wheel/touch interaction is captured directly by the overlay.
       if (event.type === "scroll") return;
-      if (event.type === "keydown") {
-        event.preventDefault();
-        event.stopPropagation();
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      event.stopImmediatePropagation?.();
+      if (event.type === "pointerdown") {
+        this._suppressNextClick = true;
+        if (this._clickSuppressionTimer !== undefined && globalThis.window) {
+          window.clearTimeout(this._clickSuppressionTimer);
+        }
+        this._clickSuppressionTimer = globalThis.window
+          ? window.setTimeout(() => {
+              this._suppressNextClick = false;
+              this._clickSuppressionTimer = undefined;
+            }, 1000)
+          : undefined;
+      } else if (event.type === "pointercancel") {
+        this._suppressNextClick = false;
+        if (this._clickSuppressionTimer !== undefined && globalThis.window) {
+          window.clearTimeout(this._clickSuppressionTimer);
+          this._clickSuppressionTimer = undefined;
+        }
       }
       this._deactivate(true);
+      return;
+    }
+    if (event.type === "click" && this._suppressNextClick) {
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      event.stopImmediatePropagation?.();
+      this._suppressNextClick = false;
+      if (this._clickSuppressionTimer !== undefined && globalThis.window) {
+        window.clearTimeout(this._clickSuppressionTimer);
+        this._clickSuppressionTimer = undefined;
+      }
       return;
     }
     if (!this._isEligible()) return;
@@ -1160,6 +1198,8 @@ export class ScreensaverController {
       ? Math.floor(Math.random() * this._activePanels.length)
       : 0;
     this._surface.replaceChildren();
+    this._cardCache.clear();
+    this._cardCachePromises.clear();
     this._currentSlide = undefined;
 
     this._overlayHost.hidden = false;
@@ -1195,6 +1235,8 @@ export class ScreensaverController {
       this._overlayHost.setAttribute("aria-hidden", "true");
     }
     this._surface?.replaceChildren();
+    this._cardCache.clear();
+    this._cardCachePromises.clear();
     this._currentSlide = undefined;
     this._emitActiveChanged(false);
     if (rearm) this._armIdleTimer();
@@ -1239,7 +1281,7 @@ export class ScreensaverController {
         frame.replaceChildren();
       } else {
         frame.classList.add("card-frame");
-        const card = await this._instantiateCard(panel.card);
+        const card = await this._getCachedCard(panel.card, index, token);
         if (!this._active || token !== this._activationToken || !slide.isConnected) {
           slide.remove();
           return;
@@ -1251,6 +1293,7 @@ export class ScreensaverController {
           panel.card,
           panel.scale,
           token,
+          index,
         );
       }
     } catch (error) {
@@ -1266,6 +1309,33 @@ export class ScreensaverController {
     if (this._active && token === this._activationToken) {
       this._scheduleRotation(token);
     }
+  }
+
+  _getCachedCard(cardConfig, cacheKey, token) {
+    const cached = this._cardCache.get(cacheKey);
+    if (cached) return Promise.resolve(cached);
+
+    const pending = this._cardCachePromises.get(cacheKey);
+    if (pending) return pending;
+
+    const load = this._instantiateCard(cardConfig)
+      .then((card) => {
+        if (this._cardCachePromises.get(cacheKey) === load) {
+          this._cardCachePromises.delete(cacheKey);
+        }
+        if (this._active && token === this._activationToken) {
+          this._cardCache.set(cacheKey, card);
+        }
+        return card;
+      })
+      .catch((error) => {
+        if (this._cardCachePromises.get(cacheKey) === load) {
+          this._cardCachePromises.delete(cacheKey);
+        }
+        throw error;
+      });
+    this._cardCachePromises.set(cacheKey, load);
+    return load;
   }
 
   async _instantiateCard(cardConfig) {
@@ -1447,7 +1517,7 @@ export class ScreensaverController {
     frame.replaceChildren(iframe);
   }
 
-  _mountCard(frame, slide, card, cardConfig, scale, token) {
+  _mountCard(frame, slide, card, cardConfig, scale, token, cacheKey) {
     const factor = cardScale(scale, 0) / 100;
     const inverseSize = `${100 / factor}%`;
     frame.style.setProperty("display", "flex");
@@ -1461,31 +1531,33 @@ export class ScreensaverController {
     card.style?.setProperty?.("transform-origin", "center center");
     frame.replaceChildren(card);
     slide._screensaverCard = card;
-    card.addEventListener(
-      "ll-rebuild",
-      async (event) => {
-        event.stopPropagation();
-        if (!this._active || token !== this._activationToken || !slide.isConnected) {
-          return;
+    const previousMount = this._cardMounts.get(card);
+    if (previousMount) card.removeEventListener("ll-rebuild", previousMount);
+    const rebuild = async (event) => {
+      event.stopPropagation();
+      if (!this._active || token !== this._activationToken || !slide.isConnected) {
+        return;
+      }
+      try {
+        const replacement = await this._instantiateCard(cardConfig);
+        if (this._active && token === this._activationToken && slide.isConnected) {
+          this._cardCache.set(cacheKey, replacement);
+          this._mountCard(
+            frame,
+            slide,
+            replacement,
+            cardConfig,
+            scale,
+            token,
+            cacheKey,
+          );
         }
-        try {
-          const replacement = await this._instantiateCard(cardConfig);
-          if (this._active && token === this._activationToken && slide.isConnected) {
-            this._mountCard(
-              frame,
-              slide,
-              replacement,
-              cardConfig,
-              scale,
-              token,
-            );
-          }
-        } catch {
-          // Home Assistant keeps the existing error card visible.
-        }
-      },
-      { once: true },
-    );
+      } catch {
+        // Home Assistant keeps the existing error card visible.
+      }
+    };
+    this._cardMounts.set(card, rebuild);
+    card.addEventListener("ll-rebuild", rebuild, { once: true });
   }
 
   _scheduleRotation(token) {
@@ -1592,10 +1664,32 @@ export function hasEmbeddedParameter(
   return new URLSearchParams(search).has("ha-wallpanel-embedded");
 }
 
+function storedKioskPreference() {
+  try {
+    return globalThis.localStorage?.getItem(KIOSK_STORAGE_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+function setStoredKioskPreference(enabled) {
+  try {
+    if (enabled) {
+      globalThis.localStorage?.setItem(KIOSK_STORAGE_KEY, "true");
+    } else {
+      globalThis.localStorage?.removeItem(KIOSK_STORAGE_KEY);
+    }
+  } catch {
+    // Private browsing or a restricted WebView may deny storage access.
+  }
+}
+
 export class KioskModeController {
   constructor() {
     this._connected = false;
-    this._sessionActive = hasKioskParameter();
+    const urlSessionActive = hasKioskParameter();
+    this._sessionActive = urlSessionActive || storedKioskPreference();
+    if (urlSessionActive) setStoredKioskPreference(true);
     this._embeddedSession = hasEmbeddedParameter();
     this._savedStyles = new Map();
     this._scrollbarStyles = new Map();
@@ -1624,12 +1718,14 @@ export class KioskModeController {
 
   enable() {
     this._sessionActive = true;
+    setStoredKioskPreference(true);
     this._ensureUrlParameter();
     this.sync();
   }
 
   disable() {
     this._sessionActive = false;
+    setStoredKioskPreference(false);
     this._removeUrlParameter();
     this._restore();
   }
@@ -1640,7 +1736,10 @@ export class KioskModeController {
 
   sync() {
     if (!globalThis.window || !globalThis.document) return;
-    if (hasKioskParameter()) this._sessionActive = true;
+    if (hasKioskParameter()) {
+      this._sessionActive = true;
+      setStoredKioskPreference(true);
+    }
     if (!this._sessionActive) {
       this._restore();
       return;
@@ -1871,6 +1970,7 @@ export class KioskModeController {
     const separator = window.location.search ? "&" : "?";
     const target = `${window.location.pathname}${window.location.search}${separator}${additions.join("&")}${window.location.hash}`;
     window.history.replaceState(window.history.state, "", target);
+    window.dispatchEvent?.(new Event("location-changed"));
   }
 
   _removeUrlParameter() {

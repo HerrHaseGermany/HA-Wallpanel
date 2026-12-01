@@ -16,7 +16,7 @@ const {
 } = await import("../custom_components/ha_wallpanel/frontend/ha-wallpanel.js");
 
 test("build injects the package version", () => {
-  assert.equal(VERSION, "0.7.22");
+  assert.equal(VERSION, "0.7.23");
 });
 
 test("normalizes an integration configuration with defaults", () => {
@@ -114,6 +114,45 @@ test("periodic hass updates do not restart the inactivity timer", () => {
   controller.setHass({ states: { "sensor.test": { state: "off" } } });
 
   assert.equal(armed, 1);
+});
+
+test("screensaver reuses a card during one playback run", async () => {
+  const controller = new ScreensaverController();
+  controller._active = true;
+  controller._activationToken = 1;
+  let created = 0;
+  controller._instantiateCard = async (config) => ({
+    config,
+    id: ++created,
+  });
+
+  const first = await controller._getCachedCard({ type: "custom:test" }, 0, 1);
+  const second = await controller._getCachedCard({ type: "custom:test" }, 0, 1);
+
+  assert.equal(first, second);
+  assert.equal(created, 1);
+});
+
+test("stale card loads do not clear a newer playback's pending load", async () => {
+  const controller = new ScreensaverController();
+  controller._active = true;
+  controller._activationToken = 1;
+  const resolvers = [];
+  controller._instantiateCard = () =>
+    new Promise((resolve) => resolvers.push(resolve));
+
+  const staleLoad = controller._getCachedCard({ type: "custom:test" }, 0, 1);
+  controller._cardCachePromises.clear();
+  controller._activationToken = 2;
+  const currentLoad = controller._getCachedCard({ type: "custom:test" }, 0, 2);
+
+  resolvers[0]({ id: "stale" });
+  await staleLoad;
+  assert.equal(controller._cardCachePromises.get(0) instanceof Promise, true);
+
+  resolvers[1]({ id: "current" });
+  await currentLoad;
+  assert.equal(controller._cardCache.get(0).id, "current");
 });
 
 test("screensaver eligibility requires kiosk mode", () => {
@@ -544,6 +583,49 @@ test("mouse movement immediately dismisses an active screensaver", () => {
   controller._onWindowActivity({ type: "pointermove" });
 
   assert.deepEqual(dismissed, [true]);
+});
+
+test("first pointer interaction dismisses without reaching the dashboard", () => {
+  const controller = new ScreensaverController();
+  controller._active = true;
+  let dismissed;
+  let prevented = false;
+  let stopped = false;
+  let immediateStopped = false;
+  controller._deactivate = (...args) => {
+    dismissed = args;
+  };
+
+  controller._onWindowActivity({
+    type: "pointerdown",
+    preventDefault: () => (prevented = true),
+    stopPropagation: () => (stopped = true),
+    stopImmediatePropagation: () => (immediateStopped = true),
+  });
+
+  assert.equal(prevented, true);
+  assert.equal(stopped, true);
+  assert.equal(immediateStopped, true);
+  assert.deepEqual(dismissed, [true]);
+  assert.equal(controller._suppressNextClick, true);
+});
+
+test("synthetic click after first pointer interaction is consumed", () => {
+  const controller = new ScreensaverController();
+  controller._suppressNextClick = true;
+  let prevented = false;
+  let stopped = false;
+
+  controller._onWindowActivity({
+    type: "click",
+    preventDefault: () => (prevented = true),
+    stopPropagation: () => (stopped = true),
+    stopImmediatePropagation() {},
+  });
+
+  assert.equal(prevented, true);
+  assert.equal(stopped, true);
+  assert.equal(controller._suppressNextClick, false);
 });
 
 test("screensaver closes Home Assistant more-info dialogs before activation", () => {
@@ -1440,6 +1522,49 @@ test("enables kiosk mode by URL parameter presence", () => {
   assert.equal(hasKioskParameter("?theme=dark&kiosk"), true);
   assert.equal(hasKioskParameter("?theme=kiosk"), false);
   assert.equal(hasKioskParameter(""), false);
+});
+
+test("persists kiosk mode across a new controller instance", () => {
+  const values = new Map();
+  const location = {
+    href: "http://homeassistant.local/dashboard-1",
+    pathname: "/dashboard-1",
+    search: "",
+    hash: "",
+  };
+  globalThis.location = location;
+  globalThis.localStorage = {
+    getItem: (key) => values.get(key) || null,
+    setItem: (key, value) => values.set(key, String(value)),
+    removeItem: (key) => values.delete(key),
+  };
+  globalThis.window = {
+    location,
+    history: {
+      state: null,
+      replaceState: (_state, _title, url) => {
+        location.search = new URL(url, "http://homeassistant.local").search;
+      },
+    },
+    dispatchEvent() {},
+  };
+
+  try {
+    const first = new KioskModeController();
+    first.enable();
+    assert.equal(first.active, true);
+
+    const restored = new KioskModeController();
+    assert.equal(restored.active, true);
+
+    restored.disable();
+    assert.equal(new KioskModeController().active, false);
+  } finally {
+    delete globalThis.window;
+    delete globalThis.document;
+    delete globalThis.location;
+    delete globalThis.localStorage;
+  }
 });
 
 test("kiosk mode hides WebKit scrollbars without disabling scrolling", () => {
