@@ -4,7 +4,7 @@ from __future__ import annotations
 
 DOMAIN = "ha_wallpanel"
 NAME = "HA-Wallpanel"
-VERSION = "0.7.22"
+VERSION = "0.7.23"
 
 CONF_ENABLED = "enabled"
 CONF_VIEWS = "views"

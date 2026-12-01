@@ -25,6 +25,8 @@ Die Konfiguration erfolgt unter **Einstellungen → Geräte & Dienste**. Eine zu
 - beliebig viele einfarbige Vollbild-Panels mit nativer Farbauswahl
 - optionale Seitenanzeige und ausgeblendeter Mauszeiger
 - Rückkehr zum Dashboard bei Touch, Klick, Mausbewegung, Tastendruck oder Mausrad
+- Die erste Berührung zum Beenden des Bildschirmschoners löst keine Dashboard-Aktion aus
+- Benutzerdefinierte Screensaver-Karten werden innerhalb eines Bildschirmschoner-Laufs wiederverwendet
 - Live-Übertragung geänderter Einstellungen an verbundene Frontends
 - Kioskmodus über den URL-Parameter `?kiosk` mit ausgeblendeter Seitenleiste, Titelzeile und Scrollleiste
 - keine externen JavaScript- oder Python-Abhängigkeiten
@@ -37,7 +39,7 @@ Zum Ausblenden von Home-Assistant-Seitenleiste und Dashboard-Titelzeile wird `?k
 http://homeassistant.local:8123/dashboard-1/grundriss?kiosk
 ```
 
-Enthält die URL bereits andere Parameter, wird stattdessen `&kiosk` verwendet. Der Kioskmodus bleibt bei der Navigation zwischen Home-Assistant-Ansichten innerhalb derselben Browser-Sitzung aktiv. Zum Beenden den Parameter aus der URL entfernen und die Seite neu laden.
+Enthält die URL bereits andere Parameter, wird stattdessen `&kiosk` verwendet. Einmal aktiviert, bleibt der Kioskmodus in diesem Browser auch nach einem Neuladen oder Neustart der Home-Assistant-App gespeichert. Zum Deaktivieren `window.haWallpanel.disableKiosk()` aufrufen; dadurch werden die gespeicherte Einstellung und der URL-Parameter entfernt.
 
 Der Modus ist gerätebezogen: Nur Browser beziehungsweise Displays, deren URL `kiosk` enthält, werden in die reduzierte Darstellung versetzt. Die Scrollleiste wird dabei ausgeblendet; Scrollen per Touch, Mausrad oder Trackpad bleibt möglich. Andere Home-Assistant-Clients bleiben unverändert.
 
